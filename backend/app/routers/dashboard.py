@@ -117,6 +117,19 @@ def _all_past_complete_cycles(start_day: int, earliest: date) -> list[tuple[date
     return cycles
 
 
+def _get_start_day(db: Session, user_id: int) -> int:
+    """Read the billing_cycle_start_day from the most recent existing settings row.
+    Never creates a row. Falls back to 1 only when no rows exist at all (new user).
+    """
+    row = (
+        db.query(UserBillingCycleSettings)
+        .filter(UserBillingCycleSettings.user_id == user_id)
+        .order_by(UserBillingCycleSettings.cycle_start.desc())
+        .first()
+    )
+    return row.billing_cycle_start_day if row else 1
+
+
 def _get_or_seed_cycle_settings(
     db: Session,
     user_id: int,
@@ -296,11 +309,8 @@ def monthly_trend(
     start date falls within that calendar year are returned (oldest first).
     A Dec–Jan cycle is attributed to the year its start date falls in.
     """
-    # Derive start_day from the current cycle's settings row
-    current_cycle_start, _ = _billing_period(1)
-    current_cs_row = _get_or_seed_cycle_settings(db, current_user.id, current_cycle_start)
-    start_day = current_cs_row.billing_cycle_start_day
-    # Re-derive with the real start_day
+    # Derive start_day from existing rows — never seed a ghost row here
+    start_day = _get_start_day(db, current_user.id)
     current_cycle_start, current_cycle_end = _billing_period(start_day)
 
     if year is not None:
@@ -379,9 +389,7 @@ def category_breakdown(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    current_cycle_start, _ = _billing_period(1)
-    cs_row = _get_or_seed_cycle_settings(db, current_user.id, current_cycle_start)
-    start_day = cs_row.billing_cycle_start_day
+    start_day = _get_start_day(db, current_user.id)
 
     if not start_date or not end_date:
         cs, ce = _billing_period(start_day)
@@ -430,9 +438,7 @@ def payment_breakdown(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    current_cycle_start, _ = _billing_period(1)
-    cs_row = _get_or_seed_cycle_settings(db, current_user.id, current_cycle_start)
-    start_day = cs_row.billing_cycle_start_day
+    start_day = _get_start_day(db, current_user.id)
 
     if not start_date or not end_date:
         cs, ce = _billing_period(start_day)
@@ -462,10 +468,7 @@ def list_billing_cycles(
     Return every billing cycle from January 2026 up to and including the current cycle,
     most recent first. Each entry carries start/end dates and an is_current flag.
     """
-    current_cycle_start, _ = _billing_period(1)
-    cs_row = _get_or_seed_cycle_settings(db, current_user.id, current_cycle_start)
-    start_day = cs_row.billing_cycle_start_day
-
+    start_day = _get_start_day(db, current_user.id)
     current_start, current_end = _billing_period(start_day)
 
     # The earliest cycle is the one whose start falls in Jan 2026
@@ -535,9 +538,7 @@ def fixed_expenses_status(
     expense record anywhere within the billing cycle window (regardless of exact date —
     the user may have moved the row to its actual deduction date).
     """
-    current_cycle_start, _ = _billing_period(1)
-    cs_row = _get_or_seed_cycle_settings(db, current_user.id, current_cycle_start)
-    start_day = cs_row.billing_cycle_start_day
+    start_day = _get_start_day(db, current_user.id)
     win_start, win_end = _resolve_cycle_window(cycle_start, start_day)
 
     eligible_ids = [
@@ -588,9 +589,7 @@ def apply_fixed_expenses(
     """
     from app.routers.settings import fe_to_out  # local import avoids circular import
 
-    current_cycle_start, _ = _billing_period(1)
-    cs_row = _get_or_seed_cycle_settings(db, current_user.id, current_cycle_start)
-    start_day = cs_row.billing_cycle_start_day
+    start_day = _get_start_day(db, current_user.id)
     win_start, win_end = _resolve_cycle_window(cycle_start, start_day)
 
     # Post on the cycle start date so the expense falls within the cycle window.
