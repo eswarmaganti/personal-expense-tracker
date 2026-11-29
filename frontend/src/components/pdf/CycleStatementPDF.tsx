@@ -267,7 +267,7 @@ function CategoryPieChart({ catBreakdown }: { catBreakdown: CategoryBreakdown[] 
         {/* Pie */}
         <Svg width={140} height={140} viewBox="0 0 140 140">
           <G>
-            {data.map((c, i) => {
+            {data.map((c) => {
               const sliceDeg = (c.amount / total) * 360
               const startDeg = cursor
               cursor += sliceDeg

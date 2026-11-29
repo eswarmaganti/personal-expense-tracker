@@ -58,15 +58,16 @@ The app is **single-user**. JWT-based authentication protects all pages except t
 
 ### Dashboard
 - **Billing cycle selector** — switch between any billing cycle from Jan 2026 to present; all KPI cards and charts update instantly
+- **Export PDF** — one-click button generates a comprehensive billing cycle statement (cover header, KPI tiles, budget progress bars, payment method bars, category donut chart, full expense list) using Inter font with ₹ symbol support
 - **KPI Cards** (colour-coded, reflect the selected cycle):
   - 🔴 Total Spent — red, with transaction count
   - 🔴 Avg. Per Day — red, over the selected billing cycle
   - 🔵 Monthly Salary — blue, with fixed expense subtotal
   - 🟢 Net Savings — green when positive, red when over budget
-- **6-Cycle Spending Trend** — line chart of the past 6 billing cycles
-- **Spend by Category** — horizontal bar chart for the selected cycle (includes auto-posted fixed expenses)
+- **Spend by Category** — progress-bar variant; each bar fills toward the budget limit; blue when under budget, green at exactly 100 %, red when exceeded; percentage label shown beside each bar
 - **Spend by Payment Method** — horizontal bar chart for the selected cycle
-- **Category Pie Chart** — proportional breakdown for the selected cycle
+- **Category Pie Chart** — proportional breakdown for the selected cycle with legend
+- **Top Expenses widget** — compact ranked list of the highest individual transactions in the selected cycle; Show 5 / 10 selector; "Exclude fixed" checkbox to focus on discretionary spend only
 
 ### Billing Cycle
 - Configurable start day (1–28), defaulting to the **1st of every month** for new users
@@ -80,8 +81,9 @@ The app is **single-user**. JWT-based authentication protects all pages except t
 - Full CSS variable–based theme; all chart tooltips and grid lines adapt to the active theme
 
 ### Settings
-- Manage Categories — add, rename, delete
-- Manage Payment Methods — add, rename, delete
+- **Manage Categories** — add (with optional budget), rename, delete; colour-coded badges; inline validation (name required, max 100 chars)
+- **Category Budgets** — billing cycle selector above the categories table; set a per-cycle spending limit for each category inline; budgets carry forward automatically from the most recent cycle that had values set
+- **Manage Payment Methods** — add, rename, delete; inline validation (name required, max 150 chars)
 - **Budget & Billing Cycle** — cycle dropdown to select any billing cycle; salary and start day changes apply **only to the selected cycle**, leaving all other cycles untouched
 - **Monthly Fixed Expenses** — recurring items (Rent, EMI, SIP, etc.); each template requires a **Category** and **Payment Method** to enable auto-posting
 - Profile — update name and email
@@ -99,30 +101,14 @@ The app is **single-user**. JWT-based authentication protects all pages except t
 
 ## Planned Features
 
-The following high-value features are identified for future implementation.
+The following features are identified for future implementation.
 
-### 1 · CSV / Excel Export
-Export any filtered expense list to a downloadable file.
-- Backend: single endpoint `GET /expenses/export?format=csv` accepting the same filter params as the list endpoint (`start_date`, `end_date`, `category_id`, `payment_method_id`, `description`), streaming a CSV response with appropriate `Content-Disposition` headers.
-- Frontend: a download button in the Expenses page toolbar that constructs the URL from the current active filters and triggers a browser download — no extra page or modal needed.
-
-### 2 · Budget Limits per Category
-Set a per-cycle spending cap per category and track progress against it.
-- Backend: new `CategoryBudget` table (`category_id`, `cycle_start`, `limit_amount`); CRUD endpoints under `/settings/budgets`.
-- Dashboard: replace the flat category bar chart with a progress-bar variant — each bar fills toward the budget limit, turning amber at 80 % and red when exceeded.
-- Settings: add a "Budget" column to the Categories list where a per-cycle limit can be typed in inline.
-
-### 3 · Expense Notes Field
+### 1 · Expense Notes Field
 Attach free-text context to any expense — useful for reconciling bank statements.
 - Backend: add a nullable `notes` column to the `expenses` table (Alembic migration required); expose it in `ExpenseCreate`, `ExpenseUpdate`, and `ExpenseOut` schemas.
 - Frontend: optional `<textarea>` in the Add / Edit expense modal; show a truncated note in the table row with a tooltip for the full text.
 
-### 4 · Top-N Expenses Widget on Dashboard
-Surface the largest individual transactions of the selected billing cycle without leaving the Dashboard.
-- Frontend-only: query the existing `/expenses` endpoint with `page_size=5` and `order_by=amount desc` for the selected cycle's date window; render as a compact table card beside the category pie chart.
-- No backend changes required — the existing filter + sort params already support this.
-
-### 5 · Inline Row Editing on Expenses Table
+### 2 · Inline Row Editing on Expenses Table
 Quick edits without opening a modal — same interaction pattern already used in the Billing Cycles settings table.
 - Replace the pencil-icon → modal flow with an inline editable row (fields: date, description, amount, category, payment method) that confirms with ✓ / ✗ buttons.
 - Backend unchanged; reuse the existing `PUT /expenses/:id` endpoint.
@@ -268,6 +254,17 @@ TanStack Query cache update  →  React re-render
 
 Unique constraint on `(user_id, cycle_start)`. New cycles are auto-seeded from the most recent previous cycle row (or defaults of `salary=0`, `start_day=1`) when the dashboard is first loaded for that cycle.
 
+### `category_budgets`
+| Column       | Type    | Notes                                                                        |
+|--------------|---------|------------------------------------------------------------------------------|
+| id           | INTEGER | PK                                                                           |
+| user_id      | INTEGER | FK → users (cascade delete)                                                  |
+| category_id  | INTEGER | FK → categories (cascade delete)                                             |
+| cycle_start  | TEXT    | YYYY-MM-DD — billing cycle start this budget applies to                      |
+| limit_amount | REAL    | Spending cap in INR; 0.0 means no limit set                                  |
+
+Unique constraint on `(user_id, category_id, cycle_start)`. New cycle rows are auto-seeded from the most recent previous cycle with a budget set when the Settings budgets page is first opened for that cycle.
+
 ### `fixed_expenses`
 | Column            | Type    | Notes                                                      |
 |-------------------|---------|------------------------------------------------------------|
@@ -317,8 +314,8 @@ All dashboard endpoints derive `billing_cycle_start_day` and `monthly_salary` fr
 | Method | Path                                | Description                                                                |
 |--------|-------------------------------------|----------------------------------------------------------------------------|
 | GET    | /dashboard/summary                  | KPIs. Optional query: `cycle_start`, `cycle_end` (defaults to current cycle) |
-| GET    | /dashboard/monthly-trend            | Totals for past N billing cycles (default 6). Query: `months`              |
-| GET    | /dashboard/category-breakdown       | Category totals. Query: `start_date`, `end_date`                           |
+| GET    | /dashboard/monthly-trend            | Totals for past N billing cycles (default 6). Query: `months`, `year`. Historical cycles that were explicitly deleted are not auto-recreated |
+| GET    | /dashboard/category-breakdown       | Category totals with `budget_limit` per category. Query: `start_date`, `end_date` |
 | GET    | /dashboard/payment-breakdown        | Payment method totals. Query: `start_date`, `end_date`                     |
 | GET    | /dashboard/billing-cycles           | All billing cycles from Jan 2026 to present, most recent first             |
 | GET    | /dashboard/fixed-expenses-status    | For a given `cycle_start`, returns `{total_eligible, applied_count, all_applied}` |
@@ -343,22 +340,25 @@ All dashboard endpoints derive `billing_cycle_start_day` and `monthly_salary` fr
 
 ### Settings
 
-| Method | Path                                 | Description                                                                 |
-|--------|--------------------------------------|-----------------------------------------------------------------------------|
-| GET    | /settings/cycle/{cycle_start}        | Get salary + start day for a specific cycle (seeds the row if absent)       |
-| PUT    | /settings/cycle/{cycle_start}        | Update salary and/or start day for one specific cycle only                  |
-| GET    | /settings/categories                 | List categories                                                             |
-| POST   | /settings/categories                 | Add category                                                                |
-| PUT    | /settings/categories/{id}            | Rename category                                                             |
-| DELETE | /settings/categories/{id}            | Delete category                                                             |
-| GET    | /settings/payment-methods            | List payment methods                                                        |
-| POST   | /settings/payment-methods            | Add payment method                                                          |
-| PUT    | /settings/payment-methods/{id}       | Rename payment method                                                       |
-| DELETE | /settings/payment-methods/{id}       | Delete payment method                                                       |
-| GET    | /settings/fixed-expenses             | List fixed expenses                                                         |
-| POST   | /settings/fixed-expenses             | Add fixed expense                                                           |
-| PUT    | /settings/fixed-expenses/{id}        | Update fixed expense                                                        |
-| DELETE | /settings/fixed-expenses/{id}        | Delete fixed expense                                                        |
+| Method | Path                                        | Description                                                                 |
+|--------|---------------------------------------------|-----------------------------------------------------------------------------|
+| GET    | /settings/cycle/{cycle_start}               | Get salary + start day for a specific cycle (seeds the row if absent)       |
+| PUT    | /settings/cycle/{cycle_start}               | Update salary and/or start day for one specific cycle only                  |
+| DELETE | /settings/cycle/{cycle_start}               | Delete a billing cycle settings row                                         |
+| GET    | /settings/categories                        | List categories                                                             |
+| POST   | /settings/categories                        | Add category                                                                |
+| PUT    | /settings/categories/{id}                   | Rename category                                                             |
+| DELETE | /settings/categories/{id}                   | Delete category                                                             |
+| GET    | /settings/payment-methods                   | List payment methods                                                        |
+| POST   | /settings/payment-methods                   | Add payment method                                                          |
+| PUT    | /settings/payment-methods/{id}              | Rename payment method                                                       |
+| DELETE | /settings/payment-methods/{id}              | Delete payment method                                                       |
+| GET    | /settings/fixed-expenses                    | List fixed expenses                                                         |
+| POST   | /settings/fixed-expenses                    | Add fixed expense                                                           |
+| PUT    | /settings/fixed-expenses/{id}               | Update fixed expense                                                        |
+| DELETE | /settings/fixed-expenses/{id}               | Delete fixed expense                                                        |
+| GET    | /settings/budgets/{cycle_start}             | List budget limits for all categories in a cycle (seeds carry-forward if first access) |
+| PUT    | /settings/budgets/{cycle_start}/{category_id} | Upsert budget limit for one category in a cycle                           |
 
 **`/settings/cycle/{cycle_start}` response:**
 ```json
@@ -395,6 +395,8 @@ frontend/src/
 │   │   ├── AppShell.tsx    # Sidebar + scrollable main area (Outlet)
 │   │   ├── Sidebar.tsx     # Nav links + user info + dark/light toggle
 │   │   └── PrivateRoute.tsx
+│   ├── pdf/
+│   │   └── CycleStatementPDF.tsx  # @react-pdf/renderer document — header, KPI tiles, budget bars, donut chart, payment bars, expense table
 │   └── ui/                 # Minimal headless component wrappers
 │       ├── button.tsx
 │       ├── card.tsx
@@ -405,13 +407,13 @@ frontend/src/
 ├── lib/
 │   ├── utils.ts            # cn(), formatCurrency() (INR), formatDate()
 │   └── validations/
-│       └── schemas.ts      # All Zod schemas + inferred TypeScript types
+│       └── schemas.ts      # All Zod schemas + inferred TypeScript types (categorySchema, paymentMethodSchema, etc.)
 ├── pages/
 │   ├── LandingPage.tsx
 │   ├── LoginPage.tsx       # Email or username login
-│   ├── DashboardPage.tsx   # Billing cycle badge, coloured KPI cards, charts
+│   ├── DashboardPage.tsx   # Cycle selector, KPI cards, budget progress bars, top-N widget, charts, PDF export
 │   ├── ExpensesPage.tsx    # Paginated table + add/edit modal
-│   └── SettingsPage.tsx    # All 6 settings sections
+│   └── SettingsPage.tsx    # All settings sections incl. inline category budget table
 ├── store/
 │   ├── authStore.ts        # Zustand (persisted) — user, tokens
 │   └── themeStore.ts       # Zustand (persisted) — light/dark, applies class to <html>
