@@ -746,11 +746,17 @@ export default function SettingsPage() {
   const updateSettings = useMutation({
     mutationFn: ({ cycleStart, data }: { cycleStart: string; data: SettingsInput }) =>
       settingsApi.updateCycleSettings(cycleStart, data),
-    onSuccess: (_data, variables) => {
+    onSuccess: (newCycleData, variables) => {
       qc.invalidateQueries({ queryKey: ['cycle-settings', variables.cycleStart] })
       qc.invalidateQueries({ queryKey: ['all-cycles'] })
+      qc.invalidateQueries({ queryKey: ['billing-cycles'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       qc.invalidateQueries({ queryKey: ['monthly-trend'] })
+      qc.invalidateQueries({ queryKey: ['budgets'] })
+      // If the cycle_start date changed, reset the selected budget cycle to the new key
+      if (newCycleData.cycle_start !== variables.cycleStart) {
+        setSelectedBudgetCycle(newCycleData.cycle_start)
+      }
     },
   })
   const deleteCycle = useMutation({
