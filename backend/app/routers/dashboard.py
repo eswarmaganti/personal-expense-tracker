@@ -192,9 +192,18 @@ def get_summary(
         cycle_start_date = date.fromisoformat(cycle_start)
         cycle_end_date = date.fromisoformat(cycle_end)
     else:
-        # Bootstrap: use start_day=1 to find today's cycle; the real start_day is in the row
-        cycle_start_date, cycle_end_date = _billing_period(1)
-        # Refine using the actual start_day once we have the row (seed may update it)
+        # Bootstrap using the most recent existing settings row to get the real start_day.
+        # NEVER use start_day=1 as a guess — it creates a ghost row on the 1st of the month
+        # for users whose actual start_day is different (e.g. 12).
+        latest_row = (
+            db.query(UserBillingCycleSettings)
+            .filter(UserBillingCycleSettings.user_id == current_user.id)
+            .order_by(UserBillingCycleSettings.cycle_start.desc())
+            .first()
+        )
+        bootstrap_day = latest_row.billing_cycle_start_day if latest_row else 1
+        cycle_start_date, cycle_end_date = _billing_period(bootstrap_day)
+        # Now seed/fetch the definitive row for the correctly computed cycle_start
         cs_row = _get_or_seed_cycle_settings(db, current_user.id, cycle_start_date)
         cycle_start_date, cycle_end_date = _billing_period(cs_row.billing_cycle_start_day)
         start_str, end_str = str(cycle_start_date), str(cycle_end_date)
@@ -238,8 +247,16 @@ def get_summary(
         past_cycles = _all_past_complete_cycles(start_day, earliest_date)
         for cs, ce in past_cycles:
             cs_str, ce_str = str(cs), str(ce)
-            past_settings = _get_or_seed_cycle_settings(db, current_user.id, cs)
-            past_salary = past_settings.monthly_salary
+            # Read-only fetch for past cycles — do NOT create rows for deleted cycles
+            past_settings = (
+                db.query(UserBillingCycleSettings)
+                .filter(
+                    UserBillingCycleSettings.user_id == current_user.id,
+                    UserBillingCycleSettings.cycle_start == cs_str,
+                )
+                .first()
+            )
+            past_salary = past_settings.monthly_salary if past_settings else 0.0
             cycle_expenses = (
                 db.query(func.sum(Expense.amount))
                 .filter(
