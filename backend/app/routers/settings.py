@@ -78,7 +78,13 @@ def update_cycle_settings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Update salary and/or start-day for one specific billing cycle only."""
+    """Update salary and/or start-day for one specific billing cycle only.
+
+    When billing_cycle_start_day changes the cycle_start date itself changes
+    (e.g. 2026-11-01 → 2026-11-12).  In that case the old row is deleted and a
+    new row is inserted under the corrected key.  Associated CategoryBudget rows
+    are re-keyed to match.
+    """
     from app.routers.dashboard import _get_or_seed_cycle_settings
 
     try:
@@ -89,19 +95,58 @@ def update_cycle_settings(
     # Ensure the row exists before updating
     row = _get_or_seed_cycle_settings(db, current_user.id, cycle_date)
 
-    if body.billing_cycle_start_day is not None:
-        row.billing_cycle_start_day = body.billing_cycle_start_day
-    if body.monthly_salary is not None:
-        row.monthly_salary = body.monthly_salary
+    new_start_day = (
+        body.billing_cycle_start_day
+        if body.billing_cycle_start_day is not None
+        else row.billing_cycle_start_day
+    )
+    new_salary = body.monthly_salary if body.monthly_salary is not None else row.monthly_salary
 
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="Conflict updating cycle settings") from exc
+    # Compute the corrected cycle_start date using the new start day
+    import calendar as _cal
 
-    db.refresh(row)
-    return row
+    last_day = _cal.monthrange(cycle_date.year, cycle_date.month)[1]
+    new_cycle_date = cycle_date.replace(day=min(new_start_day, last_day))
+    new_cycle_start = str(new_cycle_date)
+
+    if new_cycle_start != cycle_start:
+        # The cycle_start key changes — delete old row and insert a new one
+        old_cycle_start = cycle_start
+
+        # Re-key CategoryBudget rows first (before deleting the settings row)
+        db.query(CategoryBudget).filter(
+            CategoryBudget.user_id == current_user.id,
+            CategoryBudget.cycle_start == old_cycle_start,
+        ).update({CategoryBudget.cycle_start: new_cycle_start}, synchronize_session=False)
+
+        db.delete(row)
+        db.flush()  # remove old row before inserting new to avoid unique conflict
+
+        new_row = UserBillingCycleSettings(
+            user_id=current_user.id,
+            cycle_start=new_cycle_start,
+            billing_cycle_start_day=new_start_day,
+            monthly_salary=new_salary,
+        )
+        db.add(new_row)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Conflict updating cycle settings") from exc
+        db.refresh(new_row)
+        return new_row
+    else:
+        # Key unchanged — simple in-place update
+        row.billing_cycle_start_day = new_start_day
+        row.monthly_salary = new_salary
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Conflict updating cycle settings") from exc
+        db.refresh(row)
+        return row
 
 
 @router.get("/cycles", response_model=list[BillingCycleSettingsOut])

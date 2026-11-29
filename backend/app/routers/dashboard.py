@@ -341,9 +341,9 @@ def monthly_trend(
     # N+1 queries and — critically — avoid seeding rows for deleted past cycles.
     all_settings = {
         row.cycle_start: row
-        for row in db.query(UserBillingCycleSettings).filter(
-            UserBillingCycleSettings.user_id == current_user.id
-        ).all()
+        for row in db.query(UserBillingCycleSettings)
+        .filter(UserBillingCycleSettings.user_id == current_user.id)
+        .all()
     }
 
     result = []
@@ -355,7 +355,11 @@ def monthly_trend(
             cycle_settings = _get_or_seed_cycle_settings(db, current_user.id, cycle_start)
             monthly_salary = cycle_settings.monthly_salary
         else:
-            monthly_salary = all_settings[str(cycle_start)].monthly_salary if str(cycle_start) in all_settings else 0.0
+            monthly_salary = (
+                all_settings[str(cycle_start)].monthly_salary
+                if str(cycle_start) in all_settings
+                else 0.0
+            )
         rows = (
             db.query(Expense)
             .filter(
@@ -465,25 +469,23 @@ def list_billing_cycles(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Return every billing cycle from January 2026 up to and including the current cycle,
+    Return only billing cycles that have a settings row in the database for this user,
     most recent first. Each entry carries start/end dates and an is_current flag.
     """
     start_day = _get_start_day(db, current_user.id)
-    current_start, current_end = _billing_period(start_day)
+    current_start, _ = _billing_period(start_day)
 
-    # The earliest cycle is the one whose start falls in Jan 2026
-    last_day_jan = calendar.monthrange(2026, 1)[1]
-    earliest_start = date(2026, 1, min(start_day, last_day_jan))
+    rows = (
+        db.query(UserBillingCycleSettings)
+        .filter(UserBillingCycleSettings.user_id == current_user.id)
+        .order_by(UserBillingCycleSettings.cycle_start.desc())
+        .all()
+    )
 
     cycles: list[BillingCycleOut] = []
-    s = current_start
-    while s >= earliest_start:
-        # compute end for this cycle
-        if s.month == 12:
-            e = s.replace(year=s.year + 1, month=1) - timedelta(days=1)
-        else:
-            e = s.replace(month=s.month + 1) - timedelta(days=1)
-
+    for row in rows:
+        s = date.fromisoformat(str(row.cycle_start))
+        e = _cycle_end_from_start(s)
         label = f"{s.strftime('%b %Y')} ({s.strftime('%-d %b')} – {e.strftime('%-d %b')})"
         cycles.append(
             BillingCycleOut(
@@ -493,15 +495,6 @@ def list_billing_cycles(
                 is_current=(s == current_start),
             )
         )
-
-        if s == earliest_start:
-            break
-
-        # step back one month
-        prev_month = s.month - 1 or 12
-        prev_year = s.year if s.month > 1 else s.year - 1
-        last_day = calendar.monthrange(prev_year, prev_month)[1]
-        s = date(prev_year, prev_month, min(start_day, last_day))
 
     return cycles
 
