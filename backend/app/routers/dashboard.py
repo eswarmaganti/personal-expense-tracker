@@ -310,11 +310,25 @@ def monthly_trend(
     else:
         cycles = _past_billing_cycles(start_day, months)
 
+    # Pre-fetch all existing settings rows for this user in one query to avoid
+    # N+1 queries and — critically — avoid seeding rows for deleted past cycles.
+    all_settings = {
+        row.cycle_start: row
+        for row in db.query(UserBillingCycleSettings).filter(
+            UserBillingCycleSettings.user_id == current_user.id
+        ).all()
+    }
+
     result = []
     for cycle_start, cycle_end in cycles:
         start_str, end_str = str(cycle_start), str(cycle_end)
-        cycle_settings = _get_or_seed_cycle_settings(db, current_user.id, cycle_start)
-        monthly_salary = cycle_settings.monthly_salary
+        # Only auto-seed the current cycle; historical cycles that were deleted
+        # stay deleted — fall back to salary=0 without writing a new row.
+        if cycle_start == current_cycle_start:
+            cycle_settings = _get_or_seed_cycle_settings(db, current_user.id, cycle_start)
+            monthly_salary = cycle_settings.monthly_salary
+        else:
+            monthly_salary = all_settings[str(cycle_start)].monthly_salary if str(cycle_start) in all_settings else 0.0
         rows = (
             db.query(Expense)
             .filter(

@@ -198,6 +198,26 @@ export default function DashboardPage() {
     queryFn: () => dashboardApi.paymentBreakdown(cycleStart, cycleEnd),
   });
 
+  // Top-N expenses — fetch up to 50 for the cycle, sort by amount desc client-side
+  const [topN, setTopN] = useState<number>(5);
+  const [excludeFixed, setExcludeFixed] = useState(false);
+  const { data: topExpensesPage } = useQuery({
+    queryKey: ["top-expenses", cycleStart, cycleEnd],
+    queryFn: () => {
+      const start = cycleStart ?? summary?.cycle_start;
+      const end = cycleEnd ?? summary?.cycle_end;
+      return expensesApi.list({ start_date: start, end_date: end, page_size: 50 });
+    },
+    enabled: !!summary,
+  });
+  const topExpenses = useMemo(() => {
+    if (!topExpensesPage) return [];
+    return [...topExpensesPage.items]
+      .filter((e) => !excludeFixed || !e.is_fixed)
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, topN);
+  }, [topExpensesPage, topN, excludeFixed]);
+
   const savings = summary?.savings ?? 0;
   const yearlySavings = summary?.yearly_savings ?? 0;
   const savingsVariant: CardVariant = savings >= 0 ? "green" : "red";
@@ -348,12 +368,12 @@ export default function DashboardPage() {
             {(catBreakdown ?? []).some(c => c.budget_limit > 0) && (
               <div className="mb-4 flex flex-wrap gap-4 text-xs text-muted-foreground">
                 <span className="flex items-center gap-1.5">
-                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                  On track
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-blue-500" />
+                  Under budget
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" />
-                  Near limit (≥80%)
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                  Fully spent (100%)
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500" />
@@ -369,13 +389,15 @@ export default function DashboardPage() {
                 const maxSpend = Math.max(...(catBreakdown ?? []).map(c => c.amount), 1)
                 return (catBreakdown ?? []).map((c) => {
                   const hasBudget = c.budget_limit > 0
-                  const pct = hasBudget
-                    ? Math.min((c.amount / c.budget_limit) * 100, 100)
+                  // Raw uncapped pct — bar is clipped by overflow-hidden, so over-budget fills fully
+                  const rawPct = hasBudget
+                    ? (c.amount / c.budget_limit) * 100
                     : (c.amount / maxSpend) * 100
+                  const pct = Math.min(rawPct, 100) // for display width (capped)
                   const fillClass = hasBudget
-                    ? pct >= 100 ? 'bg-red-500'
-                      : pct >= 80 ? 'bg-amber-500'
-                      : 'bg-emerald-500'
+                    ? rawPct > 100 ? 'bg-red-500'
+                      : rawPct >= 100 ? 'bg-emerald-500'
+                      : 'bg-blue-500'
                     : 'bg-blue-500'
                   return (
                     <div key={c.category} className="space-y-1">
@@ -388,6 +410,9 @@ export default function DashboardPage() {
                           {hasBudget && (
                             <span className="text-muted-foreground/60"> / {formatCurrency(c.budget_limit)}</span>
                           )}
+                          <span className="ml-1.5 font-medium tabular-nums">
+                            ({Math.round(rawPct)}%)
+                          </span>
                         </span>
                       </div>
                       <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
@@ -451,45 +476,119 @@ export default function DashboardPage() {
         </Card>
       </div>
 
-      {/* Monthly Pie */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Category Breakdown (Pie)</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ResponsiveContainer width="100%" height={400}>
-            <PieChart>
-              <Pie
-                data={catBreakdown ?? []}
-                dataKey="amount"
-                nameKey="category"
-                cx="50%"
-                cy="50%"
-                outerRadius={120}
-                label={({ name, percent }) =>
-                  `${name} ${(percent * 100).toFixed(0)}%`
-                }
-              >
-                {(catBreakdown ?? []).map((_, i) => (
-                  <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
+      {/* Pie + Top-N side by side */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Category Breakdown (Pie) */}
+        <Card>
+          <CardHeader>
+            <CardTitle>Category Breakdown (Pie)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ResponsiveContainer width="100%" height={420}>
+              <PieChart margin={{ top: 20, right: 40, bottom: 10, left: 40 }}>
+                <Pie
+                  data={catBreakdown ?? []}
+                  dataKey="amount"
+                  nameKey="category"
+                  cx="50%"
+                  cy="45%"
+                  outerRadius={120}
+                  label={({ name, percent }) =>
+                    `${name} ${(percent * 100).toFixed(0)}%`
+                  }
+                  labelLine={{ strokeWidth: 1 }}
+                >
+                  {(catBreakdown ?? []).map((_, i) => (
+                    <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  formatter={(v: number) => [formatCurrency(v), "Amount"]}
+                  contentStyle={{
+                    background: "hsl(var(--card))",
+                    border: "1px solid hsl(var(--border))",
+                    borderRadius: "6px",
+                    color: "hsl(var(--foreground))",
+                  }}
+                  labelStyle={{ color: "hsl(var(--foreground))" }}
+                  itemStyle={{ color: "hsl(var(--foreground))" }}
+                />
+                <Legend
+                  verticalAlign="bottom"
+                  height={40}
+                  wrapperStyle={{ color: "hsl(var(--foreground))", paddingTop: "12px" }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+
+        {/* Top-N Expenses */}
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <CardTitle>Top Expenses</CardTitle>
+              <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                {/* Exclude fixed toggle */}
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={excludeFixed}
+                    onChange={(e) => setExcludeFixed(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-border accent-primary"
+                  />
+                  Exclude fixed
+                </label>
+                {/* Show N selector */}
+                <div className="flex items-center gap-1.5">
+                  <span>Show</span>
+                  <Select
+                    value={String(topN)}
+                    onChange={(e) => setTopN(Number(e.target.value))}
+                    className="h-7 w-16 border-0 bg-muted/50 py-0 text-sm shadow-none focus:ring-0"
+                  >
+                    {[5, 10].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {topExpenses.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No expenses in this cycle.</p>
+            ) : (
+              <div className="space-y-0 divide-y divide-border">
+                {topExpenses.map((e, idx) => (
+                  <div key={e.id} className="flex items-center gap-3 py-2.5">
+                    {/* Rank badge */}
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground">
+                      {idx + 1}
+                    </span>
+                    {/* Category dot */}
+                    <span
+                      className={cn("shrink-0 rounded-full px-2 py-0.5 text-xs font-medium border-0", categoryColorById(e.category_id))}
+                    >
+                      {e.category_name}
+                    </span>
+                    {/* Description */}
+                    <span className="flex-1 truncate text-sm" title={e.description}>
+                      {e.description}
+                    </span>
+                    {/* Date */}
+                    <span className="shrink-0 text-xs text-muted-foreground">{e.date}</span>
+                    {/* Amount */}
+                    <span className="shrink-0 text-sm font-semibold tabular-nums">
+                      {formatCurrency(e.amount)}
+                    </span>
+                  </div>
                 ))}
-              </Pie>
-              <Tooltip
-                formatter={(v: number) => [formatCurrency(v), "Amount"]}
-                contentStyle={{
-                  background: "hsl(var(--card))",
-                  border: "1px solid hsl(var(--border))",
-                  borderRadius: "6px",
-                  color: "hsl(var(--foreground))",
-                }}
-                labelStyle={{ color: "hsl(var(--foreground))" }}
-                itemStyle={{ color: "hsl(var(--foreground))" }}
-              />
-              <Legend wrapperStyle={{ color: "hsl(var(--foreground))" }} />
-            </PieChart>
-          </ResponsiveContainer>
-        </CardContent>
-      </Card>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       {/* Yearly Spending Trend — grouped bar: salary vs expenses */}
       <Card>

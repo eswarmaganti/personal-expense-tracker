@@ -1,4 +1,4 @@
-import { Document, Font, Page, View, Text, StyleSheet } from '@react-pdf/renderer'
+import { Document, Font, Page, View, Text, StyleSheet, Svg, Circle, Path, G } from '@react-pdf/renderer'
 import type { DashboardSummary, CategoryBreakdown, PaymentBreakdown, ExpenseOut } from '@/api/api'
 
 // ── Register Inter (includes ₹ glyph) ────────────────────────────────────────
@@ -240,22 +240,102 @@ function BudgetSection({ catBreakdown }: { catBreakdown: CategoryBreakdown[] }) 
   )
 }
 
-function PaymentSection({ payBreakdown }: { payBreakdown: PaymentBreakdown[] }) {
-  const maxAmt = Math.max(...payBreakdown.map((p) => p.amount), 1)
+// ── SVG pie chart helpers ─────────────────────────────────────────────────────
+function polarToXY(cx: number, cy: number, r: number, angleDeg: number) {
+  const rad = ((angleDeg - 90) * Math.PI) / 180
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) }
+}
+
+function pieSlicePath(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
+  const start = polarToXY(cx, cy, r, startDeg)
+  const end   = polarToXY(cx, cy, r, endDeg)
+  const large = endDeg - startDeg > 180 ? 1 : 0
+  return `M ${cx} ${cy} L ${start.x} ${start.y} A ${r} ${r} 0 ${large} 1 ${end.x} ${end.y} Z`
+}
+
+function CategoryPieChart({ catBreakdown }: { catBreakdown: CategoryBreakdown[] }) {
+  const data = catBreakdown.filter((c) => c.amount > 0)
+  if (data.length === 0) return null
+  const total = data.reduce((s, c) => s + c.amount, 0)
+
+  const CX = 70, CY = 70, R = 60
+  let cursor = 0
+
   return (
     <View style={styles.sectionBody}>
-      {payBreakdown.map((p) => {
-        const fillWidth = Math.min(Math.round((200 * p.amount) / maxAmt), 200)
-        return (
-          <View key={p.payment_method} style={styles.barRow}>
-            <Text style={styles.barLabel}>{p.payment_method}</Text>
-            <View style={styles.barTrack}>
-              <View style={[styles.barFill, { width: fillWidth, backgroundColor: INDIGO }]} />
-            </View>
-            <Text style={styles.barAmt}>{rupee(p.amount)}</Text>
-          </View>
-        )
-      })}
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+        {/* Pie */}
+        <Svg width={140} height={140} viewBox="0 0 140 140">
+          <G>
+            {data.map((c, i) => {
+              const sliceDeg = (c.amount / total) * 360
+              const startDeg = cursor
+              cursor += sliceDeg
+              const endDeg = cursor
+              // For a 100% single slice, draw a full circle instead of a degenerate arc
+              if (data.length === 1) {
+                return <Circle key={c.category_id} cx={CX} cy={CY} r={R} fill={DOT_COLORS[c.category_id % 12]} />
+              }
+              return (
+                <Path
+                  key={c.category_id}
+                  d={pieSlicePath(CX, CY, R, startDeg, endDeg)}
+                  fill={DOT_COLORS[c.category_id % 12]}
+                />
+              )
+            })}
+            {/* White center hole for donut effect */}
+            <Circle cx={CX} cy={CY} r={28} fill={WHITE} />
+            {/* Center label */}
+          </G>
+        </Svg>
+
+        {/* Legend */}
+        <View style={{ flex: 1, paddingLeft: 12, paddingTop: 4 }}>
+          {data.map((c) => {
+            const pct = ((c.amount / total) * 100).toFixed(1)
+            const dot = DOT_COLORS[c.category_id % 12]
+            return (
+              <View key={c.category_id} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
+                <View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: dot, marginRight: 6 }} />
+                <Text style={{ fontSize: 8, color: SLATE_700, flex: 1 }}>{c.category}</Text>
+                <Text style={{ fontSize: 8, color: SLATE_500, width: 36, textAlign: 'right' }}>{pct}%</Text>
+                <Text style={{ fontSize: 8, color: SLATE_700, fontWeight: 700, width: 72, textAlign: 'right' }}>{rupee(c.amount)}</Text>
+              </View>
+            )
+          })}
+        </View>
+      </View>
+    </View>
+  )
+}
+
+function PaymentSection({ payBreakdown }: { payBreakdown: PaymentBreakdown[] }) {
+  const maxAmt = Math.max(...payBreakdown.map((p) => p.amount), 1)
+  // Split into two equal columns
+  const mid   = Math.ceil(payBreakdown.length / 2)
+  const left  = payBreakdown.slice(0, mid)
+  const right = payBreakdown.slice(mid)
+
+  const renderBar = (p: (typeof payBreakdown)[0]) => {
+    const fillWidth = Math.min(Math.round((140 * p.amount) / maxAmt), 140)
+    return (
+      <View key={p.payment_method} style={[styles.barRow, { marginBottom: 7 }]}>
+        <Text style={[styles.barLabel, { width: 72 }]}>{p.payment_method}</Text>
+        <View style={[styles.barTrack, { width: 140 }]}>
+          <View style={[styles.barFill, { width: fillWidth, backgroundColor: INDIGO }]} />
+        </View>
+        <Text style={[styles.barAmt, { width: 70, fontSize: 7.5 }]}>{rupee(p.amount)}</Text>
+      </View>
+    )
+  }
+
+  return (
+    <View style={styles.sectionBody}>
+      <View style={{ flexDirection: 'row', gap: 16 }}>
+        <View style={{ flex: 1 }}>{left.map(renderBar)}</View>
+        <View style={{ flex: 1 }}>{right.map(renderBar)}</View>
+      </View>
     </View>
   )
 }
@@ -334,6 +414,9 @@ export function CycleStatementPDF({
 
         <Text style={styles.sectionTitle}>Budget vs Spend</Text>
         <BudgetSection catBreakdown={catBreakdown} />
+
+        <Text style={styles.sectionTitle}>Category Spend Breakdown</Text>
+        <CategoryPieChart catBreakdown={catBreakdown} />
 
         <Text style={styles.sectionTitle}>Spend by Payment Method</Text>
         <PaymentSection payBreakdown={payBreakdown} />
