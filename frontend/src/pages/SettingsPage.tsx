@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -7,7 +7,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { categoryDotColor, categoryColorById } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 
-import { settingsApi, dashboardApi, type FixedExpenseOut, type BillingCycleOut, type BillingCycleSettingsOut } from '@/api/api'
+import { settingsApi, dashboardApi, type CategoryOut, type CategoryBudgetOut, type FixedExpenseOut, type BillingCycleOut, type BillingCycleSettingsOut } from '@/api/api'
 import {
   fixedExpenseSchema,
   profileSchema,
@@ -47,9 +47,35 @@ function InlineList<T extends { id: number; name: string }>({
   showColorSwatch?: boolean
 }) {
   const [newName, setNewName] = useState('')
+  const [newNameError, setNewNameError] = useState('')
   const [editId, setEditId] = useState<number | null>(null)
   const [editName, setEditName] = useState('')
+  const [editNameError, setEditNameError] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
+
+  const maxLen = placeholder.toLowerCase().includes('payment') ? 150 : 100
+
+  function validateName(val: string): string {
+    if (!val.trim()) return 'Name is required'
+    if (val.trim().length > maxLen) return `Max ${maxLen} characters`
+    return ''
+  }
+
+  function submitNew() {
+    const err = validateName(newName)
+    if (err) { setNewNameError(err); return }
+    onCreate(newName.trim())
+    setNewName('')
+    setNewNameError('')
+  }
+
+  function submitEdit(id: number) {
+    const err = validateName(editName)
+    if (err) { setEditNameError(err); return }
+    onUpdate(id, editName.trim())
+    setEditId(null)
+    setEditNameError('')
+  }
 
   return (
     <div className="space-y-2">
@@ -64,10 +90,18 @@ function InlineList<T extends { id: number; name: string }>({
         <div key={item.id} className="grid grid-cols-[1fr_auto] items-center gap-2 rounded-md px-1 py-1 hover:bg-muted/40 transition-colors">
           {editId === item.id ? (
             <>
-              <Input value={editName} onChange={(e) => setEditName(e.target.value)} className="h-7 text-sm" autoFocus />
+              <div className="flex flex-col gap-0.5">
+                <Input
+                  value={editName}
+                  onChange={(e) => { setEditName(e.target.value); if (editNameError) setEditNameError('') }}
+                  className={cn('h-7 text-sm', editNameError && 'border-destructive focus-visible:ring-destructive')}
+                  autoFocus
+                />
+                {editNameError && <p className="text-xs text-destructive px-1">{editNameError}</p>}
+              </div>
               <div className="flex gap-1.5">
-                <button onClick={() => { onUpdate(item.id, editName); setEditId(null) }} className="text-primary hover:text-primary/80"><Check className="h-4 w-4" /></button>
-                <button onClick={() => setEditId(null)} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
+                <button onClick={() => submitEdit(item.id)} className="text-primary hover:text-primary/80"><Check className="h-4 w-4" /></button>
+                <button onClick={() => { setEditId(null); setEditNameError('') }} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
               </div>
             </>
           ) : (
@@ -89,7 +123,7 @@ function InlineList<T extends { id: number; name: string }>({
                 )}
               </div>
               <div className="flex gap-1.5">
-                <button onClick={() => { setEditId(item.id); setEditName(item.name) }} className="text-muted-foreground hover:text-foreground"><Pencil className="h-3.5 w-3.5" /></button>
+                <button onClick={() => { setEditId(item.id); setEditName(item.name); setEditNameError('') }} className="text-muted-foreground hover:text-foreground"><Pencil className="h-3.5 w-3.5" /></button>
                 <button onClick={() => setConfirmDeleteId(item.id)} className="text-muted-foreground hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
               </div>
             </>
@@ -103,17 +137,20 @@ function InlineList<T extends { id: number; name: string }>({
       </div>
 
       {/* Add new */}
-      <div className="flex gap-2 pt-1">
-        <Input
-          value={newName}
-          onChange={(e) => setNewName(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && newName.trim()) { onCreate(newName.trim()); setNewName('') } }}
-          placeholder={placeholder}
-          className="flex-1"
-        />
-        <Button size="sm" onClick={() => { if (newName.trim()) { onCreate(newName.trim()); setNewName('') } }}>
-          <Plus className="h-4 w-4" />
-        </Button>
+      <div className="flex flex-col gap-1 pt-1">
+        <div className="flex gap-2">
+          <Input
+            value={newName}
+            onChange={(e) => { setNewName(e.target.value); if (newNameError) setNewNameError('') }}
+            onKeyDown={(e) => { if (e.key === 'Enter') submitNew() }}
+            placeholder={placeholder}
+            className={cn('flex-1', newNameError && 'border-destructive focus-visible:ring-destructive')}
+          />
+          <Button size="sm" onClick={submitNew}>
+            <Plus className="h-4 w-4" />
+          </Button>
+        </div>
+        {newNameError && <p className="text-xs text-destructive px-1">{newNameError}</p>}
       </div>
 
       {confirmDeleteId !== null && (
@@ -254,6 +291,222 @@ function FixedExpensesTable({
       {confirmDeleteId !== null && (
         <ConfirmDialog
           message="This fixed expense will be permanently deleted."
+          onConfirm={() => { onDelete(confirmDeleteId); setConfirmDeleteId(null) }}
+          onCancel={() => setConfirmDeleteId(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+// ── Category + Budget table ───────────────────────────────────────────────────
+
+function CategoryBudgetTable({
+  categories,
+  budgets,
+  billingCycles,
+  selectedCycle,
+  onCycleChange,
+  onBudgetSave,
+  onCreate,
+  onUpdate,
+  onDelete,
+}: {
+  categories: CategoryOut[]
+  budgets: CategoryBudgetOut[]
+  billingCycles: BillingCycleOut[]
+  selectedCycle: string
+  onCycleChange: (c: string) => void
+  onBudgetSave: (categoryId: number, limitAmount: number) => void
+  onCreate: (name: string, budget: number) => void
+  onUpdate: (id: number, name: string) => void
+  onDelete: (id: number) => void
+}) {
+  const [editId, setEditId] = useState<number | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editBudget, setEditBudget] = useState('')
+  const [editErrors, setEditErrors] = useState<{ name?: string; budget?: string }>({})
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
+  const [newName, setNewName] = useState('')
+  const [newBudget, setNewBudget] = useState('')
+  const [newErrors, setNewErrors] = useState<{ name?: string; budget?: string }>({})
+
+  const budgetMap: Record<number, number> = {}
+  for (const b of budgets) {
+    budgetMap[b.category_id] = b.limit_amount
+  }
+
+  function validateFields(name: string, budget: string): { name?: string; budget?: string } {
+    const errs: { name?: string; budget?: string } = {}
+    if (!name.trim()) errs.name = 'Name is required'
+    else if (name.trim().length > 100) errs.name = 'Max 100 characters'
+    const budgetNum = parseFloat(budget)
+    if (budget !== '' && (isNaN(budgetNum) || budgetNum < 0)) errs.budget = 'Budget must be 0 or more'
+    return errs
+  }
+
+  function startEdit(item: CategoryOut) {
+    setEditId(item.id)
+    setEditName(item.name)
+    setEditBudget(String(budgetMap[item.id] ?? 0))
+    setEditErrors({})
+  }
+
+  function cancelEdit() {
+    setEditId(null)
+    setEditErrors({})
+  }
+
+  function submitEdit(id: number) {
+    const errs = validateFields(editName, editBudget)
+    if (Object.keys(errs).length) { setEditErrors(errs); return }
+    onUpdate(id, editName.trim())
+    onBudgetSave(id, parseFloat(editBudget) || 0)
+    cancelEdit()
+  }
+
+  function submitNew() {
+    const errs = validateFields(newName, newBudget)
+    if (Object.keys(errs).length) { setNewErrors(errs); return }
+    onCreate(newName.trim(), parseFloat(newBudget) || 0)
+    setNewName('')
+    setNewBudget('')
+    setNewErrors({})
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* Cycle selector */}
+      <div className="flex items-center gap-2">
+        <span className="text-sm font-medium text-muted-foreground">Billing Cycle:</span>
+        <Select
+          value={selectedCycle}
+          onChange={(e) => onCycleChange(e.target.value)}
+          className="w-auto"
+        >
+          {billingCycles.map((c) => (
+            <option key={c.start_date} value={c.start_date}>{c.label}</option>
+          ))}
+        </Select>
+      </div>
+
+      {/* Table header */}
+      <div className="grid grid-cols-[1fr_auto_auto_auto] gap-2 border-b pb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <span>Name</span>
+        <span className="text-right pr-1">Budget (₹)</span>
+        <span />
+        <span>Actions</span>
+      </div>
+
+      {/* Rows */}
+      {categories.map((item) => {
+        const isEditing = editId === item.id
+        const budgetAmt = budgetMap[item.id] ?? 0
+
+        if (isEditing) {
+          return (
+            <div key={item.id} className="grid grid-cols-[1fr_auto_auto_auto] items-start gap-2 rounded-md px-1 py-1 bg-muted/40">
+              <div className="flex flex-col gap-0.5">
+                <Input
+                  value={editName}
+                  onChange={(e) => { setEditName(e.target.value); if (editErrors.name) setEditErrors(p => ({ ...p, name: undefined })) }}
+                  className={cn('h-7 text-sm', editErrors.name && 'border-destructive focus-visible:ring-destructive')}
+                  autoFocus
+                  placeholder="Category name"
+                />
+                {editErrors.name && <p className="text-xs text-destructive px-1">{editErrors.name}</p>}
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <Input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={editBudget}
+                  onChange={(e) => { setEditBudget(e.target.value); if (editErrors.budget) setEditErrors(p => ({ ...p, budget: undefined })) }}
+                  className={cn('h-7 w-28 text-sm text-right', editErrors.budget && 'border-destructive focus-visible:ring-destructive')}
+                  placeholder="Budget"
+                />
+                {editErrors.budget && <p className="text-xs text-destructive px-1">{editErrors.budget}</p>}
+              </div>
+              <span className="text-xs text-muted-foreground pt-1.5">₹</span>
+              <div className="flex gap-1.5 pt-0.5">
+                <button onClick={() => submitEdit(item.id)} className="text-primary hover:text-primary/80">
+                  <Check className="h-4 w-4" />
+                </button>
+                <button onClick={cancelEdit} className="text-muted-foreground hover:text-foreground">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )
+        }
+
+        return (
+          <div key={item.id} className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 rounded-md px-1 py-1 hover:bg-muted/40 transition-colors">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="inline-block h-3 w-3 shrink-0 rounded-full"
+                style={{ backgroundColor: categoryDotColor(item.id) }}
+                title="Category color"
+              />
+              <Badge className={`border-0 text-xs ${categoryColorById(item.id)}`}>{item.name}</Badge>
+            </div>
+            <span className="text-sm text-right tabular-nums">
+              {budgetAmt > 0 ? formatCurrency(budgetAmt) : <span className="text-muted-foreground">—</span>}
+            </span>
+            <span />
+            <div className="flex gap-1.5">
+              <button onClick={() => startEdit(item)} className="text-muted-foreground hover:text-foreground" title="Edit">
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button onClick={() => setConfirmDeleteId(item.id)} className="text-muted-foreground hover:text-destructive" title="Delete">
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )
+      })}
+
+      {/* Total count row */}
+      <div className="flex items-center justify-between border-t pt-2 text-xs text-muted-foreground">
+        <span>{categories.length} {categories.length === 1 ? 'record' : 'records'}</span>
+      </div>
+
+      {/* Add new */}
+      <div className="flex flex-col gap-1 pt-1">
+        <div className="flex gap-2">
+          <div className="flex flex-col gap-0.5 flex-1">
+            <Input
+              value={newName}
+              onChange={(e) => { setNewName(e.target.value); if (newErrors.name) setNewErrors(p => ({ ...p, name: undefined })) }}
+              onKeyDown={(e) => { if (e.key === 'Enter') submitNew() }}
+              placeholder="Category name…"
+              className={cn('flex-1', newErrors.name && 'border-destructive focus-visible:ring-destructive')}
+            />
+            {newErrors.name && <p className="text-xs text-destructive px-1">{newErrors.name}</p>}
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <Input
+              type="number"
+              min={0}
+              step="1"
+              value={newBudget}
+              onChange={(e) => { setNewBudget(e.target.value); if (newErrors.budget) setNewErrors(p => ({ ...p, budget: undefined })) }}
+              onKeyDown={(e) => { if (e.key === 'Enter') submitNew() }}
+              placeholder="Budget (optional)"
+              className={cn('w-36', newErrors.budget && 'border-destructive focus-visible:ring-destructive')}
+            />
+            {newErrors.budget && <p className="text-xs text-destructive px-1">{newErrors.budget}</p>}
+          </div>
+          <Button size="sm" onClick={submitNew}>
+            <Plus className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+
+      {confirmDeleteId !== null && (
+        <ConfirmDialog
+          message="This item will be permanently deleted."
           onConfirm={() => { onDelete(confirmDeleteId); setConfirmDeleteId(null) }}
           onCancel={() => setConfirmDeleteId(null)}
         />
@@ -456,7 +709,21 @@ export default function SettingsPage() {
   })
 
   // ── Category mutations ────────────────────────────────────────────────────
-  const createCat = useMutation({ mutationFn: settingsApi.createCategory, onSuccess: () => qc.invalidateQueries({ queryKey: ['categories'] }) })
+  const [pendingCatBudget, setPendingCatBudget] = useState<number>(0)
+  const createCat = useMutation({
+    mutationFn: settingsApi.createCategory,
+    onSuccess: (newCat) => {
+      qc.invalidateQueries({ queryKey: ['categories'] })
+      if (pendingCatBudget > 0 && selectedBudgetCycle) {
+        upsertBudgetMutation.mutate({
+          cycleStart: selectedBudgetCycle,
+          categoryId: newCat.id,
+          data: { limit_amount: pendingCatBudget },
+        })
+      }
+      setPendingCatBudget(0)
+    },
+  })
   const updateCat = useMutation({
     mutationFn: ({ id, data }: { id: number; data: CategoryInput }) => settingsApi.updateCategory(id, data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['categories'] }),
@@ -492,6 +759,30 @@ export default function SettingsPage() {
       qc.invalidateQueries({ queryKey: ['all-cycles'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       qc.invalidateQueries({ queryKey: ['monthly-trend'] })
+    },
+  })
+
+  // ── Budget cycle selection + query ───────────────────────────────────────
+  const [selectedBudgetCycle, setSelectedBudgetCycle] = useState('')
+
+  useEffect(() => {
+    if (!selectedBudgetCycle && billingCycles.length > 0) {
+      const current = billingCycles.find(c => c.is_current)
+      if (current) setSelectedBudgetCycle(current.start_date)
+    }
+  }, [billingCycles, selectedBudgetCycle])
+
+  const { data: budgets } = useQuery({
+    queryKey: ['budgets', selectedBudgetCycle],
+    queryFn: () => settingsApi.getBudgets(selectedBudgetCycle),
+    enabled: !!selectedBudgetCycle,
+  })
+
+  const upsertBudgetMutation = useMutation({
+    mutationFn: ({ cycleStart, categoryId, data }: { cycleStart: string; categoryId: number; data: { limit_amount: number } }) =>
+      settingsApi.upsertBudget(cycleStart, categoryId, data),
+    onSuccess: (_data, variables) => {
+      qc.invalidateQueries({ queryKey: ['budgets', variables.cycleStart] })
     },
   })
 
@@ -552,13 +843,21 @@ export default function SettingsPage() {
                 <CardDescription>Classify your expenses</CardDescription>
               </CardHeader>
               <CardContent>
-                <InlineList
-                  items={categories}
-                  onCreate={(name) => createCat.mutate({ name })}
+                <CategoryBudgetTable
+                  categories={categories}
+                  budgets={budgets ?? []}
+                  billingCycles={billingCycles}
+                  selectedCycle={selectedBudgetCycle}
+                  onCycleChange={setSelectedBudgetCycle}
+                  onBudgetSave={(categoryId, limitAmount) =>
+                    upsertBudgetMutation.mutate({ cycleStart: selectedBudgetCycle, categoryId, data: { limit_amount: limitAmount } })
+                  }
+                  onCreate={(name, budget) => {
+                    setPendingCatBudget(budget)
+                    createCat.mutate({ name })
+                  }}
                   onUpdate={(id, name) => updateCat.mutate({ id, data: { name } })}
                   onDelete={(id) => deleteCat.mutate(id)}
-                  placeholder="New category…"
-                  showColorSwatch
                 />
               </CardContent>
             </Card>

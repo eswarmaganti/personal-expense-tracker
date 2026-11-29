@@ -10,6 +10,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import (
     Category,
+    CategoryBudget,
     Expense,
     FixedExpense,
     PaymentMethod,
@@ -309,11 +310,25 @@ def monthly_trend(
     else:
         cycles = _past_billing_cycles(start_day, months)
 
+    # Pre-fetch all existing settings rows for this user in one query to avoid
+    # N+1 queries and — critically — avoid seeding rows for deleted past cycles.
+    all_settings = {
+        row.cycle_start: row
+        for row in db.query(UserBillingCycleSettings).filter(
+            UserBillingCycleSettings.user_id == current_user.id
+        ).all()
+    }
+
     result = []
     for cycle_start, cycle_end in cycles:
         start_str, end_str = str(cycle_start), str(cycle_end)
-        cycle_settings = _get_or_seed_cycle_settings(db, current_user.id, cycle_start)
-        monthly_salary = cycle_settings.monthly_salary
+        # Only auto-seed the current cycle; historical cycles that were deleted
+        # stay deleted — fall back to salary=0 without writing a new row.
+        if cycle_start == current_cycle_start:
+            cycle_settings = _get_or_seed_cycle_settings(db, current_user.id, cycle_start)
+            monthly_salary = cycle_settings.monthly_salary
+        else:
+            monthly_salary = all_settings[str(cycle_start)].monthly_salary if str(cycle_start) in all_settings else 0.0
         rows = (
             db.query(Expense)
             .filter(
@@ -357,17 +372,34 @@ def category_breakdown(
         end_date = end_date or str(ce)
 
     rows = (
-        db.query(Category.name, func.sum(Expense.amount).label("total"))
+        db.query(Category.id, Category.name, func.sum(Expense.amount).label("total"))
         .join(Expense, Expense.category_id == Category.id)
         .filter(
             Expense.user_id == current_user.id,
             Expense.date >= start_date,
             Expense.date <= end_date,
         )
-        .group_by(Category.name)
+        .group_by(Category.id, Category.name)
         .all()
     )
-    return [CategoryBreakdown(category=r.name, amount=r.total) for r in rows]
+    budget_rows = (
+        db.query(CategoryBudget)
+        .filter(
+            CategoryBudget.user_id == current_user.id,
+            CategoryBudget.cycle_start == start_date,
+        )
+        .all()
+    )
+    budgets = {b.category_id: b.limit_amount for b in budget_rows}
+    return [
+        CategoryBreakdown(
+            category=r.name,
+            category_id=r.id,
+            amount=r.total,
+            budget_limit=budgets.get(r.id, 0.0),
+        )
+        for r in rows
+    ]
 
 
 @router.get("/payment-breakdown", response_model=list[PaymentBreakdown])
